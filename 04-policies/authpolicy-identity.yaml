@@ -1,0 +1,128 @@
+# Route-level AuthPolicy that makes per-user rate limiting possible at all.
+#
+# THE PROBLEM WE HIT (and it is not documented anywhere we could find):
+# RHOAI's auto-created gateway AuthPolicy (`llm-audit-gateway-authn`) declares
+# only `response.success.headers`. It declares NO `response.success.filters`, so
+# Authorino emits NO Envoy dynamic metadata. The Kuadrant wasm shim sources its
+# `auth.*` CEL root from that dynamic metadata, so every predicate and counter
+# referencing `auth.identity.*` fails to resolve:
+#
+#   wasm log kuadrant-wasm-shim: Failed to apply predicates:
+#     EvaluationError { ... message: "CelError::Resolve { NoSuchKey(\"identity\") }" }
+#     source: "!auth.identity.user.groups.exists(g, g == \"system:serviceaccounts:tenant-premium\")"
+#
+# The failure is SILENT end to end: the TokenRateLimitPolicy reports
+# Accepted=True Enforced=True, the HTTPRoute reports
+# TokenRateLimitPolicyAffected=True, the EnvoyFilter and Limitador limits are
+# correctly generated, the `kuadrant-ratelimit-service` cluster is HEALTHY — and
+# yet Limitador is never called, because the shim skips the action when its
+# predicates error. Requests return 200 and Limitador exposes only
+# `limitador_up`. There is no 429, no counter, and nothing in any policy status
+# hinting at the problem. The only evidence is the gateway istio-proxy log.
+#
+# THE FIX:
+# A more specific (HTTPRoute-scoped) AuthPolicy supersedes the Gateway-scoped
+# one — the RHOAI policy uses plain `spec.rules`, i.e. implicit defaults, not
+# `overrides`. So we restate authentication and authorization here (preserving
+# the per-model SubjectAccessReview the whole demo depends on) and additionally
+# export identity as dynamic metadata under the key `identity`, which the shim
+# then exposes as `auth.identity`.
+#
+# We do NOT patch the RHOAI policy: odh-model-controller owns it and reverts
+# drift, the same way the RHOAI operator reverts Gateway edits.
+---
+apiVersion: kuadrant.io/v1
+kind: AuthPolicy
+metadata:
+  name: chat-model-identity-authn
+  namespace: llm-audit-demo
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: chat-model-kserve-route
+  rules:
+    authentication:
+      kubernetes-user:
+        kubernetesTokenReview:
+          audiences:
+            - https://kubernetes.default.svc
+        credentials: {}
+        priority: 0
+    authorization:
+      # Byte-for-byte the same check RHOAI performs, so entitlement still comes
+      # from `get llminferenceservices/<model>` RBAC and nothing else.
+      inference-access:
+        kubernetesSubjectAccessReview:
+          user:
+            expression: auth.identity.user.username
+          authorizationGroups:
+            expression: auth.identity.user.groups
+          resourceAttributes:
+            group:
+              value: serving.kserve.io
+            resource:
+              value: llminferenceservices
+            namespace:
+              expression: 'request.path.split("/")[1]'
+            name:
+              expression: 'request.path.split("/")[2]'
+            verb:
+              value: get
+        priority: 1
+    response:
+      success:
+        # THE POINT OF THIS FILE. `filters` (formerly dynamicMetadata) is what
+        # reaches the wasm shim; `headers` does not.
+        filters:
+          identity:
+            json:
+              properties:
+                user:
+                  expression: auth.identity.user
+---
+apiVersion: kuadrant.io/v1
+kind: AuthPolicy
+metadata:
+  name: code-model-identity-authn
+  namespace: llm-audit-demo
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: code-model-kserve-route
+  rules:
+    authentication:
+      kubernetes-user:
+        kubernetesTokenReview:
+          audiences:
+            - https://kubernetes.default.svc
+        credentials: {}
+        priority: 0
+    authorization:
+      inference-access:
+        kubernetesSubjectAccessReview:
+          user:
+            expression: auth.identity.user.username
+          authorizationGroups:
+            expression: auth.identity.user.groups
+          resourceAttributes:
+            group:
+              value: serving.kserve.io
+            resource:
+              value: llminferenceservices
+            namespace:
+              expression: 'request.path.split("/")[1]'
+            name:
+              expression: 'request.path.split("/")[2]'
+            verb:
+              value: get
+        priority: 1
+    response:
+      success:
+        filters:
+          identity:
+            json:
+              properties:
+                user:
+                  expression: auth.identity.user

@@ -1,0 +1,14 @@
+# Local-only working notes: findings, defect write-ups, cluster-specific
+# hostnames and tokens, debugging narrative. Not for GitHub.
+NOTES.local.md
+*.local.md
+notes/
+
+# Claude Code / editor state
+.claude/
+.DS_Store
+
+# Scratch output
+*.tmp
+*.log
+/tmp/

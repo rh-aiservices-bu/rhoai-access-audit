@@ -1,0 +1,81 @@
+# Per-user REQUEST-COUNT rate limiting. This is the demo default.
+#
+# WHY NOT TokenRateLimitPolicy BY DEFAULT — measured on RHCL 1.4.2 / RHOAI 3.4.2:
+# TokenRateLimitPolicy meters `usage.total_tokens` out of the RESPONSE BODY. To
+# do that the Kuadrant wasm shim buffers the response, and on this gateway it
+# never forwards it: clients get HTTP 200, correct headers,
+# `transfer-encoding: chunked`, the shim's `x-went-into-resp-headers: true`
+# marker — and a ZERO-BYTE body. The same request issued directly against the
+# vLLM pod returns a full body, so the model is fine.
+#
+# The gateway istio-proxy logs one of these per request:
+#   wasm log kuadrant_wasm_shim: proxy_on_grpc_receive invalid context_id, no match found
+#
+# Token accounting itself is correct (authorized_hits incremented by exactly the
+# reported total_tokens per user), so the metering path works while the response
+# path is broken. See NOTES.local.md (untracked).
+#
+# RateLimitPolicy never inspects the response body, so bodies are intact. The
+# cost is that limits are counted in requests rather than tokens.
+#
+# To demo token-based metering instead, swap the resources in
+# 04-policies/kustomization.yaml and accept empty response bodies.
+#
+# WHY THE TIERS CARRY MUTUALLY EXCLUSIVE PREDICATES:
+# When several `limits` blocks match one request, Limitador enforces ALL of them —
+# Envoy RLS semantics, so any single over-limit descriptor returns 429. There is
+# no "specific tier overrides general tier". If `free` matched everyone and
+# `premium` merely added a higher ceiling, premium users would still be capped at
+# the free limit. Grant more by SUBTRACTION: the `free` predicate below is the
+# negation of the `premium` one.
+---
+apiVersion: kuadrant.io/v1
+kind: RateLimitPolicy
+metadata:
+  name: chat-model-request-limits
+  namespace: llm-audit-demo
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: chat-model-kserve-route
+  limits:
+    premium:
+      rates:
+        - limit: 200
+          window: 5m
+      counters:
+        - expression: auth.identity.user.username
+      when:
+        - predicate: 'auth.identity.user.groups.exists(g, g == "system:serviceaccounts:tenant-premium")'
+    free:
+      # Low on purpose: trips within a handful of requests during a live demo.
+      rates:
+        - limit: 6
+          window: 1m
+      counters:
+        - expression: auth.identity.user.username
+      when:
+        - predicate: '!auth.identity.user.groups.exists(g, g == "system:serviceaccounts:tenant-premium")'
+---
+apiVersion: kuadrant.io/v1
+kind: RateLimitPolicy
+metadata:
+  name: code-model-request-limits
+  namespace: llm-audit-demo
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: code-model-kserve-route
+  limits:
+    premium:
+      rates:
+        - limit: 200
+          window: 5m
+      counters:
+        - expression: auth.identity.user.username
+      when:
+        - predicate: 'auth.identity.user.groups.exists(g, g == "system:serviceaccounts:tenant-premium")'
+    # No free tier: free tenants are not entitled to code-model at all, so
+    # Authorino 403s them before the limiter is consulted.

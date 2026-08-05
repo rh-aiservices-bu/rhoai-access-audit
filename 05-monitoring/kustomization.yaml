@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: llm-audit-monitoring
+
+resources:
+  - prometheus-config.yaml
+  - prometheus.yaml
+  - grafana.yaml
+
+# Same pattern as the llm-d repo: the dashboard JSON stays an editable file on
+# disk and kustomize wraps it into the ConfigMap Grafana mounts.
+configMapGenerator:
+  - name: grafana-dashboard-llm-audit
+    files:
+      - grafana-dashboard-llm-audit.json
+
+generatorOptions:
+  # Without this, kustomize appends a content hash to the ConfigMap name and the
+  # Deployment's volume reference (written by hand in grafana.yaml) breaks.
+  disableNameSuffixHash: true

@@ -1,0 +1,41 @@
+# The exporter answers "who MAY reach which model" by asking the API server the
+# exact question the gateway asks: a SubjectAccessReview on
+# `get llminferenceservices/<model>`.
+#
+# Note this needs `create subjectaccessreviews` — NOT impersonation. Using
+# `oc auth can-i --as=<user>` would require `impersonate` on users/groups, which
+# is a far broader grant. Constructing the SAR directly is both least-privilege
+# and an exact mirror of what Authorino does per request.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: entitlement-exporter
+  namespace: llm-audit-monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: llm-audit-entitlement-exporter
+rules:
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  - apiGroups: ["serving.kserve.io"]
+    resources: ["llminferenceservices"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: llm-audit-entitlement-exporter
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: llm-audit-entitlement-exporter
+subjects:
+  - kind: ServiceAccount
+    name: entitlement-exporter
+    namespace: llm-audit-monitoring

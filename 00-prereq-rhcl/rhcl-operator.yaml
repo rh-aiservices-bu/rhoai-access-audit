@@ -1,0 +1,43 @@
+# STEP 0 — Red Hat Connectivity Link.
+#
+# Deliberately NOT in the root kustomization: the operator must be Succeeded and
+# its CRDs registered before `oc apply -k .` can create AuthPolicy /
+# TokenRateLimitPolicy / TelemetryPolicy objects. Two-phase by necessity.
+#
+#   oc apply -f 00-prereq-rhcl/rhcl-operator.yaml
+#   oc wait --for=jsonpath='{.status.phase}'=Succeeded csv -l operators.coreos.com/rhcl-operator.kuadrant-system= -n kuadrant-system --timeout=600s
+#   oc apply -f 00-prereq-rhcl/kuadrant-cr.yaml
+#
+# RHOAI reports the dependency itself — this is the condition that must flip:
+#   oc get datasciencecluster -o jsonpath='{.items[0].status.conditions[?(@.type=="KserveLLMInferenceServiceDependencies")]}'
+#
+# Without RHCL, RHOAI 3.4.2 says outright:
+#   "Red Hat Connectivity Link not installed, LLMInferenceService cannot be used"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kuadrant-system
+  annotations:
+    openshift.io/display-name: Red Hat Connectivity Link
+---
+# rhcl-operator v1.4.2 supports AllNamespaces only. An OperatorGroup with an
+# empty spec means exactly that; do NOT set targetNamespaces.
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: kuadrant-system
+  namespace: kuadrant-system
+spec: {}
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: rhcl-operator
+  namespace: kuadrant-system
+spec:
+  channel: stable                     # -> rhcl-operator.v1.4.2
+  name: rhcl-operator
+  source: redhat-operators            # Red Hat Operators, not Community
+  sourceNamespace: openshift-marketplace
+  installPlanApproval: Automatic

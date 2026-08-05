@@ -1,0 +1,44 @@
+# Where the models live.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llm-audit-demo
+  annotations:
+    openshift.io/display-name: LLM Audit PoC - models
+  labels:
+    openshift.io/cluster-monitoring: "true"
+---
+# Monitoring stack for the PoC. Deliberately separate from the llm-d benchmark
+# repo's `llm-d-monitoring` namespace: that demo restarts Prometheus to clear
+# metrics between runs, which would wipe the audit history we are building.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llm-audit-monitoring
+  annotations:
+    openshift.io/display-name: LLM Audit PoC - monitoring
+---
+# Consumer tenants. Namespace membership IS the tier: every ServiceAccount in a
+# namespace is automatically in the group `system:serviceaccounts:<namespace>`,
+# so tiering needs no IdP, no Groups, and no per-user policy edits.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-premium
+  annotations:
+    openshift.io/display-name: Tenant - premium tier
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-free
+  annotations:
+    openshift.io/display-name: Tenant - free tier
+---
+# A tenant with no RBAC at all, to generate authorization denials on demand.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-unbound
+  annotations:
+    openshift.io/display-name: Tenant - no entitlements (denial demo)

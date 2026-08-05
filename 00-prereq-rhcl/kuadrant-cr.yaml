@@ -1,0 +1,17 @@
+# The Kuadrant CR is what actually deploys the data plane: Authorino (the
+# ext_authz service that does TokenReview + SubjectAccessReview) and Limitador
+# (the rate-limit service that meters tokens). Installing the operator alone
+# registers CRDs but gives you neither.
+#
+# Default spec is what this PoC wants:
+#   - Limitador with in-memory counters (fine for a demo; see the README note
+#     about Redis before trusting 24h quota numbers in production)
+#   - Authorino with evaluator caching OFF, which is what makes the
+#     API-server audit trail complete — every inference request produces a real
+#     SubjectAccessReview rather than being served from cache.
+apiVersion: kuadrant.io/v1beta1
+kind: Kuadrant
+metadata:
+  name: kuadrant
+  namespace: kuadrant-system
+spec: {}

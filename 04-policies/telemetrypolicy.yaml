@@ -1,0 +1,36 @@
+# THIS IS THE PIECE THAT MAKES THE DASHBOARD POSSIBLE.
+#
+# By default Limitador's metrics carry only `limitador_namespace` — the counter
+# key (the username) is NOT a Prometheus label, deliberately, because per-user
+# labels are unbounded cardinality. So without this policy `authorized_hits`
+# tells you total spend and nothing about who spent it.
+#
+# TelemetryPolicy promotes identity into metric labels. It targets the Gateway,
+# so it must live in the Gateway's namespace (openshift-ingress).
+#
+# VERSION RISK: TelemetryPolicy is extensions.kuadrant.io/v1alpha1 and is newer
+# than TokenRateLimitPolicy. scripts/00-preflight.sh checks whether the CRD is
+# present on your cluster. If it is missing, everything else in this PoC still
+# works — you lose the per-user/per-model breakdown panels but keep the
+# entitlement matrix, the denial panels, and the API-server audit trail.
+apiVersion: extensions.kuadrant.io/v1alpha1
+kind: TelemetryPolicy
+metadata:
+  name: llm-audit-attribution
+  namespace: openshift-ingress
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: llm-audit-gateway
+  metrics:
+    default:
+      labels:
+        # system:serviceaccount:tenant-premium:alice
+        user: auth.identity.user.username
+        # groups is a list; metric label values must be strings
+        groups: auth.identity.user.groups.join(",")
+        # Request path is /<namespace>/<model>/v1/... so [2] is the model name.
+        # This matches how the gateway AuthPolicy extracts it for the SAR.
+        model: 'request.path.split("/")[2]'
+        namespace: 'request.path.split("/")[1]'

@@ -1,0 +1,78 @@
+# Model A: everyone entitled to it (premium + free tenants).
+#
+# Differences from the llm-d benchmark repo's qwen example:
+#   - security.opendatahub.io/enable-auth: 'true'  <-- the whole point of this PoC
+#   - replicas: 1                                  <-- 1 GPU per node, 2 nodes total
+#   - model.name == metadata.name                  <-- so the URL path segment and the
+#                                                      OpenAI "model" field are the same
+#                                                      string, which keeps the demo legible
+apiVersion: serving.kserve.io/v1alpha1
+kind: LLMInferenceService
+metadata:
+  name: chat-model
+  namespace: llm-audit-demo
+  annotations:
+    opendatahub.io/model-type: generative
+    openshift.io/display-name: chat-model
+    security.opendatahub.io/enable-auth: 'true'
+spec:
+  replicas: 1
+  model:
+    uri: hf://Qwen/Qwen3-0.6B
+    name: chat-model
+  router:
+    # Scheduler left to RHOAI defaults ON PURPOSE.
+    #
+    # The llm-d benchmark repo's explicit scheduler template hardcodes
+    #   --pool-group inference.networking.x-k8s.io
+    # which is tuning for llm-d prefix-cache routing and irrelevant to auth or
+    # audit. Defaults are less to go wrong.
+    #
+    # SEPARATE, EXPECTED QUIRK on RHOAI 3.4.2 - do not chase it:
+    #   InferencePoolReady=False  WaitingForGateway
+    #     "...exists but no Gateway controller has accepted it yet"
+    # and therefore Ready=False, permanently. KServe creates the InferencePool in
+    # BOTH inference.networking.k8s.io/v1 and inference.networking.x-k8s.io, and
+    # the Istio-based OpenShift gateway controller writes status.parents on
+    # neither, so KServe's readiness gate never closes.
+    # Inference works anyway - verified HTTP 200 with a usage.total_tokens body
+    # through the gateway. Judge health by the HTTPRoute (Accepted=True) and a
+    # real request, not by LLMInferenceService Ready.
+    scheduler: {}
+    route: {}
+    # MUST be explicit. An empty `gateway: {}` defaults the managed HTTPRoute to
+    # a Gateway named `openshift-ai-inference`, which RHOAI 3.4.2 does not
+    # create (it provisions `data-science-gateway`, whose allowedRoutes selector
+    # we cannot extend). We run our own Gateway instead - see gateway.yaml.
+    gateway:
+      refs:
+        - name: llm-audit-gateway
+          namespace: openshift-ingress
+  template:
+    tolerations:
+      - key: "nvidia.com/gpu"
+        operator: "Exists"
+        effect: "NoSchedule"
+    containers:
+      - name: main
+        env:
+          - name: VLLM_ADDITIONAL_ARGS
+            value: "--disable-uvicorn-access-log --max-model-len=16000"
+        resources:
+          limits:
+            cpu: '1'
+            memory: 8Gi
+            nvidia.com/gpu: "1"
+          requests:
+            cpu: '1'
+            memory: 8Gi
+            nvidia.com/gpu: "1"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+            scheme: HTTPS
+          initialDelaySeconds: 120
+          periodSeconds: 30
+          timeoutSeconds: 30
+          failureThreshold: 5

@@ -1,0 +1,201 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: llm-audit-monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+      external_labels:
+        cluster: 'llm-audit-poc'
+
+    rule_files:
+      - "/etc/prometheus/rules/*.yml"
+
+    scrape_configs:
+    - job_name: 'prometheus'
+      static_configs:
+      - targets: ['localhost:9090']
+
+    # ------------------------------------------------------------------
+    # Entitlement matrix: who MAY reach which model.
+    # honor_labels is REQUIRED — without it Prometheus overwrites the
+    # pushed `job` label and mangles the exported series.
+    # ------------------------------------------------------------------
+    - job_name: 'entitlement-exporter'
+      honor_labels: true
+      static_configs:
+      - targets: ['pushgateway:9091']
+
+    # ------------------------------------------------------------------
+    # Limitador: authorized_calls / authorized_hits / limited_calls.
+    # These carry user/model labels ONLY if the TelemetryPolicy applied.
+    #
+    # Service names confirmed on this cluster (RHCL 1.4.2, kuadrant-system):
+    #   limitador-limitador              http:8080  grpc:8081   <- metrics here
+    #   limitador-operator-metrics       metrics:8080           <- operator only
+    # Matched exactly rather than by wildcard: `.*limitador.*` also catches the
+    # operator's own controller metrics, which contain none of the counters the
+    # dashboard needs.
+    # ------------------------------------------------------------------
+    - job_name: 'limitador'
+      scheme: http
+      kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names: [kuadrant-system]
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name]
+        action: keep
+        regex: 'limitador-limitador'
+      - source_labels: [__meta_kubernetes_endpoint_port_name]
+        action: keep
+        regex: 'http'
+      - source_labels: [__meta_kubernetes_namespace]
+        action: replace
+        target_label: kube_namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        action: replace
+        target_label: pod
+
+    # ------------------------------------------------------------------
+    # Authorino: auth_server_authconfig_response_status — the only live source
+    # of DENIAL counts.
+    #
+    # Services confirmed on this cluster:
+    #   authorino-controller-metrics      http:8080   <- BOTH metrics endpoints
+    #   authorino-authorino-authorization grpc:50051 http:5001  <- ext_authz, NOT metrics
+    #   authorino-authorino-oidc          http:8083   <- wristbands, NOT metrics
+    #   authorino-operator-metrics        metrics:8080 <- operator only
+    #
+    # A `.*authorino.*` + port-name `http` match would have scraped the
+    # authorization and OIDC services too and produced permanently DOWN targets.
+    #
+    # Two jobs against the same service on different paths: Authorino serves
+    # controller-runtime metrics on /metrics and the AUTH SERVER decision
+    # counters on /server-metrics. Only the latter has auth_server_*.
+    # ------------------------------------------------------------------
+    - job_name: 'authorino-auth-server'
+      scheme: http
+      metrics_path: /server-metrics
+      kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names: [kuadrant-system]
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name]
+        action: keep
+        regex: 'authorino-controller-metrics'
+      - source_labels: [__meta_kubernetes_endpoint_port_name]
+        action: keep
+        regex: 'http'
+      - source_labels: [__meta_kubernetes_namespace]
+        action: replace
+        target_label: kube_namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        action: replace
+        target_label: pod
+
+    - job_name: 'authorino-controller'
+      scheme: http
+      metrics_path: /metrics
+      kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names: [kuadrant-system]
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name]
+        action: keep
+        regex: 'authorino-controller-metrics'
+      - source_labels: [__meta_kubernetes_endpoint_port_name]
+        action: keep
+        regex: 'http'
+
+    # ------------------------------------------------------------------
+    # vLLM pods, so the dashboard can correlate spend with real inference.
+    # ------------------------------------------------------------------
+    - job_name: 'model-pods'
+      scheme: https
+      tls_config:
+        insecure_skip_verify: true
+      metrics_path: /metrics
+      kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+          - llm-audit-demo
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_part_of]
+        action: keep
+        regex: 'llminferenceservice'
+      # Only the model-serving pods listen on 8000. The router-scheduler (EPP)
+      # pods carry the same part-of label but refuse :8000, which showed up as
+      # two permanently DOWN targets.
+      - source_labels: [__meta_kubernetes_pod_label_kserve_io_component]
+        action: keep
+        regex: 'workload'
+      - source_labels: [__address__]
+        action: replace
+        regex: ([^:]+)(?::\d+)?
+        replacement: $1:8000
+        target_label: __address__
+      - action: labelmap
+        regex: __meta_kubernetes_pod_label_(.+)
+      - source_labels: [__meta_kubernetes_pod_name]
+        action: replace
+        target_label: pod
+
+  audit_rules.yml: |
+    groups:
+    - name: llm-audit.rollups
+      interval: 30s
+      rules:
+      # Stable, cheap series for the dashboard tables. Also the thing you would
+      # keep at long retention if you wanted a usage record beyond raw counters.
+      - record: llm:access:calls5m
+        expr: sum by (user, model) (increase(authorized_calls[5m]))
+      - record: llm:access:tokens5m
+        expr: sum by (user, model) (increase(authorized_hits[5m]))
+      - record: llm:access:limited5m
+        expr: sum by (user, model) (increase(limited_calls[5m]))
+
+    - name: llm-audit.alerts
+      rules:
+      # Entitlement changed. This is the genuinely valuable security signal —
+      # a gauge flipping is meaningful in a way traffic counters are not.
+      - alert: LLMEntitlementChanged
+        expr: changes(llm_entitlement[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Entitlement changed for {{ $labels.user }} on {{ $labels.model }}"
+          description: "llm_entitlement flipped within the last 10m. Cross-check the API server audit log for the RBAC change."
+
+      - alert: LLMUnauthorizedSpike
+        expr: sum(increase(auth_server_authconfig_response_status{status!="OK"}[5m])) > 10
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated rejected inference requests"
+          description: "{{ $value }} rejections in 5m. Prometheus cannot attribute these to a user — run scripts/40-audit-denials.sh for the per-user record."
+
+      - alert: LLMQuotaExhausted
+        expr: sum by (user) (increase(limited_calls[5m])) > 0
+        for: 0m
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.user }} is hitting their token quota"
+
+      - alert: LLMEntitlementExporterStale
+        expr: time() - llm_entitlement_last_refresh_timestamp_seconds > 300
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Entitlement matrix is stale"
+          description: "The exporter has not published in over 5m; the entitlement panels are showing old data."

@@ -1,0 +1,150 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: entitlement-exporter-script
+  namespace: llm-audit-monitoring
+data:
+  export.sh: |
+    #!/usr/bin/env bash
+    # Publishes the ENTITLEMENT matrix (who may reach which model) as a
+    # Prometheus gauge. This is the half of "which user has access to which
+    # model" that traffic metrics can never answer: it covers users who are
+    # entitled but idle, and users who are denied.
+    #
+    # It works by POSTing the same SubjectAccessReview the gateway AuthPolicy
+    # issues on every inference request.
+    set -uo pipefail
+
+    MODEL_NS="${MODEL_NS:-llm-audit-demo}"
+    TENANT_NAMESPACES="${TENANT_NAMESPACES:-tenant-premium tenant-free tenant-unbound}"
+    PUSHGATEWAY="${PUSHGATEWAY:-http://pushgateway:9091}"
+    INTERVAL="${INTERVAL:-30}"
+
+    emit() {
+      local out="$1"
+      : > "$out"
+      {
+        echo "# HELP llm_entitlement 1 if the subject may GET the LLMInferenceService, i.e. may call the model through the gateway."
+        echo "# TYPE llm_entitlement gauge"
+      } >> "$out"
+
+      local models
+      models=$(oc get llminferenceservice -n "$MODEL_NS" \
+                 -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
+      if [ -z "$models" ]; then
+        echo "$(date -Is) no LLMInferenceServices found in $MODEL_NS" >&2
+        return 1
+      fi
+
+      local tns sa user model allowed value
+      for tns in $TENANT_NAMESPACES; do
+        for sa in $(oc get sa -n "$tns" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
+          # Skip the SAs every namespace gets for free.
+          case "$sa" in default|builder|deployer) continue ;; esac
+          user="system:serviceaccount:${tns}:${sa}"
+
+          for model in $models; do
+            # Groups must be supplied explicitly: we are constructing the SAR
+            # rather than deriving it from a token, so the API server will not
+            # infer them. Omitting them silently breaks every RoleBinding that
+            # targets system:serviceaccounts:<ns>.
+            allowed=$(oc create -o jsonpath='{.status.allowed}' -f - 2>/dev/null <<EOF
+    apiVersion: authorization.k8s.io/v1
+    kind: SubjectAccessReview
+    spec:
+      user: ${user}
+      groups:
+        - system:authenticated
+        - system:serviceaccounts
+        - system:serviceaccounts:${tns}
+      resourceAttributes:
+        namespace: ${MODEL_NS}
+        group: serving.kserve.io
+        resource: llminferenceservices
+        name: ${model}
+        verb: get
+    EOF
+    )
+            value=0
+            [ "$allowed" = "true" ] && value=1
+            printf 'llm_entitlement{user="%s",sa="%s",tenant="%s",model="%s",namespace="%s"} %s\n' \
+              "$user" "$sa" "$tns" "$model" "$MODEL_NS" "$value" >> "$out"
+          done
+        done
+      done
+
+      {
+        echo "# HELP llm_entitlement_last_refresh_timestamp_seconds Unix time of the last successful entitlement sweep."
+        echo "# TYPE llm_entitlement_last_refresh_timestamp_seconds gauge"
+        echo "llm_entitlement_last_refresh_timestamp_seconds $(date +%s)"
+      } >> "$out"
+    }
+
+    echo "entitlement-exporter starting: models in ${MODEL_NS}, tenants '${TENANT_NAMESPACES}', every ${INTERVAL}s"
+    while true; do
+      tmp=$(mktemp)
+      if emit "$tmp"; then
+        # Pushing to a job group REPLACES that group, so each sweep is a full
+        # refresh — revoked entitlements disappear rather than going stale.
+        if curl -sf --data-binary "@${tmp}" \
+             "${PUSHGATEWAY}/metrics/job/llm_entitlement" >/dev/null; then
+          echo "$(date -Is) pushed $(grep -c '^llm_entitlement{' "$tmp") entitlement samples"
+        else
+          echo "$(date -Is) ERROR: push to ${PUSHGATEWAY} failed" >&2
+        fi
+      fi
+      rm -f "$tmp"
+      sleep "$INTERVAL"
+    done
+---
+# A polling Deployment rather than a CronJob: during a live demo you want the
+# matrix to reflect an `oc delete rolebinding` within ~30s, not at the next
+# minute boundary.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: entitlement-exporter
+  namespace: llm-audit-monitoring
+  labels:
+    app: entitlement-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: entitlement-exporter
+  template:
+    metadata:
+      labels:
+        app: entitlement-exporter
+    spec:
+      serviceAccountName: entitlement-exporter
+      containers:
+        - name: exporter
+          # Internal imagestream — always present on OpenShift, no pull secret,
+          # ships oc + bash + curl.
+          image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+          command: ["/bin/bash", "/scripts/export.sh"]
+          env:
+            - name: MODEL_NS
+              value: llm-audit-demo
+            - name: TENANT_NAMESPACES
+              value: "tenant-premium tenant-free tenant-unbound"
+            - name: PUSHGATEWAY
+              value: http://pushgateway:9091
+            - name: INTERVAL
+              value: "30"
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: script
+          configMap:
+            name: entitlement-exporter-script
+            defaultMode: 0755

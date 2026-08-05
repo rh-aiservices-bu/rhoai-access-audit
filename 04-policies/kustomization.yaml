@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  # Exports auth identity as Envoy dynamic metadata. WITHOUT THIS, every
+  # `auth.identity.*` predicate and counter below silently fails to resolve and
+  # no rate limiting happens at all. See the long note in the file.
+  - authpolicy-identity.yaml
+
+  # Per-user REQUEST-count limits. Default because TokenRateLimitPolicy swallows
+  # response bodies on RHCL 1.4.2 — see NOTES.local.md (untracked).
+  - ratelimitpolicy.yaml
+
+  # Per-user TOKEN-count limits. Metering is accurate but clients get zero-byte
+  # bodies. Swap for ratelimitpolicy.yaml above to demo token metering.
+  # - tokenratelimitpolicy.yaml
+
+  # Promotes auth identity into Prometheus labels (user / model / groups).
+  - telemetrypolicy.yaml

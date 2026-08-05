@@ -1,0 +1,64 @@
+# Our own Gateway, rather than RHOAI's `data-science-gateway`.
+#
+# WHY NOT REUSE data-science-gateway:
+# RHOAI 3.4.2 renders that Gateway from GatewayConfig/default-gateway with
+#     allowedRoutes.namespaces.from: Selector
+#     values: [openshift-ingress, redhat-ods-applications]
+# That list is baked into the operator's template and GatewayConfig exposes no
+# field to extend it. An HTTPRoute in any other namespace reports
+#     Accepted=False  NotAllowedByListeners
+#         "namespace \"llm-audit-demo\" is not allowed by the parent"
+# and `oc patch` on the Gateway is reverted on the next reconcile (we measured
+# the generation climbing by 2 per cycle while the values never changed).
+#
+# The alternatives were: put the models in redhat-ods-applications (pollutes an
+# operator namespace), or run our own Gateway. The llm-d benchmark repo already
+# takes the second option, so this matches the house pattern.
+#
+# We reuse RHOAI's GatewayClass — same OpenShift gateway controller, no second
+# implementation in play.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: llm-audit-gateway
+  namespace: openshift-ingress
+  labels:
+    app.kubernetes.io/part-of: llm-audit-poc
+spec:
+  gatewayClassName: data-science-gateway-class
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      # The whole point: any namespace may attach. Fine for a PoC; in production
+      # you would scope this to your model-serving namespaces.
+      allowedRoutes:
+        namespaces:
+          from: All
+---
+# The OpenShift gateway controller does not publish an external address for a
+# self-managed Gateway (RHOAI creates its own Route for data-science-gateway via
+# a `createOCPRoutes` action). So we create ours explicitly.
+#
+# Service naming follows <gateway-name>-<gatewayclass-name>, matching the
+# observed data-science-gateway-data-science-gateway-class.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: llm-audit-gateway
+  namespace: openshift-ingress
+  labels:
+    app.kubernetes.io/part-of: llm-audit-poc
+spec:
+  to:
+    kind: Service
+    name: llm-audit-gateway-data-science-gateway-class
+    weight: 100
+  port:
+    targetPort: 80
+  tls:
+    # Edge: TLS to the router, plain HTTP to the gateway listener above.
+    # Bearer tokens are therefore encrypted in transit from the client.
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None

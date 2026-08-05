@@ -1,0 +1,62 @@
+# Per-user token budgets. One `limits` entry per TIER, never per user —
+# `counters` creates a separate bucket per identity at request time, so this
+# file does not change when you add consumers.
+#
+# Windows are deliberately short so the demo trips a 429 in under a minute.
+# Production would be more like 500000/24h and 20000/1m.
+#
+# GOTCHA baked in below: when several limits match one request, Limitador
+# enforces ALL of them (Envoy RLS semantics — any over-limit descriptor returns
+# 429). There is no "specific tier overrides general tier". That is why the two
+# tiers carry mutually exclusive `when` predicates instead of relying on
+# precedence. Grant more by subtraction.
+---
+apiVersion: kuadrant.io/v1alpha1
+kind: TokenRateLimitPolicy
+metadata:
+  name: chat-model-token-limits
+  namespace: llm-audit-demo
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: chat-model-kserve-route      # auto-created by the LLMInferenceService
+  limits:
+    premium:
+      rates:
+        - limit: 50000
+          window: 5m
+      counters:
+        - expression: auth.identity.user.username
+      when:
+        - predicate: 'auth.identity.user.groups.exists(g, g == "system:serviceaccounts:tenant-premium")'
+    free:
+      rates:
+        - limit: 500
+          window: 1m
+      counters:
+        - expression: auth.identity.user.username
+      when:
+        - predicate: '!auth.identity.user.groups.exists(g, g == "system:serviceaccounts:tenant-premium")'
+---
+apiVersion: kuadrant.io/v1alpha1
+kind: TokenRateLimitPolicy
+metadata:
+  name: code-model-token-limits
+  namespace: llm-audit-demo
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: code-model-kserve-route
+  limits:
+    premium:
+      rates:
+        - limit: 50000
+          window: 5m
+      counters:
+        - expression: auth.identity.user.username
+      when:
+        - predicate: 'auth.identity.user.groups.exists(g, g == "system:serviceaccounts:tenant-premium")'
+    # No `free` tier here: free tenants are not entitled to code-model at all,
+    # so they never reach the rate limiter — Authorino 403s them first.

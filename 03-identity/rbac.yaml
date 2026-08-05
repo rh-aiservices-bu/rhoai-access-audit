@@ -1,0 +1,67 @@
+# Entitlement is plain RBAC, because the gateway AuthPolicy authorizes with a
+# SubjectAccessReview on `get llminferenceservices/<model>`. There is no
+# subscription table anywhere in this PoC.
+#
+# Target matrix:
+#                    chat-model   code-model
+#   alice  (premium)     yes          yes
+#   bob    (free)        yes          NO      <- 403
+#   carol  (unbound)     NO           NO      <- 403
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: chat-model-consumer
+  namespace: llm-audit-demo
+rules:
+  - apiGroups: ["serving.kserve.io"]
+    resources: ["llminferenceservices"]
+    resourceNames: ["chat-model"]      # per-model entitlement, not blanket access
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: code-model-consumer
+  namespace: llm-audit-demo
+rules:
+  - apiGroups: ["serving.kserve.io"]
+    resources: ["llminferenceservices"]
+    resourceNames: ["code-model"]
+    verbs: ["get"]
+---
+# chat-model: both paying and free tenants.
+# Binding the *namespace group* means onboarding a new app is `oc create sa`
+# in that namespace — no RBAC edit, no policy reload.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: chat-model-consumers
+  namespace: llm-audit-demo
+subjects:
+  - kind: Group
+    name: system:serviceaccounts:tenant-premium
+    apiGroup: rbac.authorization.k8s.io
+  - kind: Group
+    name: system:serviceaccounts:tenant-free
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: chat-model-consumer
+  apiGroup: rbac.authorization.k8s.io
+---
+# code-model: premium only. Deleting this binding live during the demo is the
+# cleanest way to show the entitlement matrix flipping in Grafana.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: code-model-consumers
+  namespace: llm-audit-demo
+subjects:
+  - kind: Group
+    name: system:serviceaccounts:tenant-premium
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: code-model-consumer
+  apiGroup: rbac.authorization.k8s.io

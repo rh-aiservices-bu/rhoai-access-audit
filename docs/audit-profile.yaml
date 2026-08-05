@@ -1,0 +1,51 @@
+# NOT APPLIED BY THE ROOT KUSTOMIZATION — apply deliberately.
+#
+#   oc apply -f docs/audit-profile.yaml
+#
+# WHAT IT DOES
+# Raises the kube-apiserver audit level so SubjectAccessReview request AND
+# response bodies are recorded. Without this, SARs are logged at Metadata level
+# and the audit record contains no user and no model name — scripts/40-audit-denials.sh
+# finds nothing.
+#
+# WHY IT IS SCOPED
+# `profile: WriteRequestBodies` cluster-wide would log request bodies for every
+# write to every resource — a large, expensive increase in audit volume. The
+# customRules entry below raises the level only for requests made BY Authorino's
+# ServiceAccount, which is the only client issuing the SARs we care about.
+# Everything else stays at Default.
+#
+# BEFORE YOU APPLY — verify the group matches your install:
+#
+#   oc get pods -A -l app=authorino -o jsonpath='{range .items[*]}{.metadata.namespace}{"\t"}{.spec.serviceAccountName}{"\n"}{end}'
+#
+# The customRules `group` must be `system:serviceaccounts:<that namespace>`.
+# RHCL has shipped Authorino in `kuadrant-system` and in
+# `redhat-ods-applications` depending on version. If the group does not match,
+# this rule silently does nothing — no error, just no audit detail.
+#
+# COST
+# Applying this triggers a ROLLING RESTART of the kube-apiservers (serial across
+# control-plane nodes, ~30+ minutes, cluster stays available). Treat it as a
+# change-window item, not a quick edit. Progress:
+#
+#   oc get co kube-apiserver -w
+#
+# TO REVERT
+# Remove the customRules block and re-apply, accepting another apiserver roll.
+apiVersion: config.openshift.io/v1
+kind: APIServer
+metadata:
+  name: cluster
+spec:
+  audit:
+    # Everything else on the cluster keeps its current behaviour.
+    profile: Default
+    customRules:
+      # Authorino's SAR traffic, captured with request + response bodies.
+      # The response body is what carries status.allowed — i.e. the decision.
+      - group: system:serviceaccounts:kuadrant-system
+        profile: WriteRequestBodies
+      # Uncomment if your Authorino runs in the RHOAI applications namespace.
+      # - group: system:serviceaccounts:redhat-ods-applications
+      #   profile: WriteRequestBodies
