@@ -48,6 +48,14 @@ group you get for free), so a new tenant is `oc create ns` and a new consumer is
 
 ---
 
+## Deployment Architecture
+
+![image](./assets/audit-components.png)
+
+## Client Request Flow
+
+![image](./assets/request-flow.png)
+
 ## What you get
 
 | Layer | Mechanism | Replaces |
