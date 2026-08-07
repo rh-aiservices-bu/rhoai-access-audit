@@ -1,0 +1,178 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dashboard-llm-access-audit
+  namespace: openshift-config-managed
+  labels:
+    console.openshift.io/dashboard: "true"
+data:
+  llm-access-audit.json: |
+    {
+      "title": "LLM Access Audit",
+      "uid": "llm-access-audit",
+      "refresh": "30s",
+      "schemaVersion": 14,
+      "tags": ["llm", "auth"],
+      "time": { "from": "now-1h", "to": "now" },
+      "timezone": "browser",
+      "templating": {
+        "list": [
+          {
+            "name": "datasource",
+            "type": "datasource",
+            "query": "prometheus",
+            "label": "Data Source",
+            "hide": 0,
+            "refresh": 1,
+            "current": {}
+          }
+        ]
+      },
+      "rows": [
+        {
+          "title": "Overview",
+          "collapse": false,
+          "height": "100px",
+          "panels": [
+            {
+              "id": 1,
+              "type": "singlestat",
+              "title": "Total Authorized Calls",
+              "span": 4,
+              "datasource": "$datasource",
+              "targets": [
+                { "expr": "sum(authorized_calls)", "instant": true }
+              ],
+              "valueName": "current"
+            },
+            {
+              "id": 2,
+              "type": "singlestat",
+              "title": "Unique Users with Traffic",
+              "span": 4,
+              "datasource": "$datasource",
+              "targets": [
+                { "expr": "count(count by (user) (authorized_calls))", "instant": true }
+              ],
+              "valueName": "current"
+            },
+            {
+              "id": 3,
+              "type": "singlestat",
+              "title": "Authorino Denials",
+              "span": 4,
+              "datasource": "$datasource",
+              "targets": [
+                { "expr": "sum(increase(auth_server_authconfig_response_status{status!=\"OK\"}[1h])) or vector(0)", "instant": true }
+              ],
+              "valueName": "current",
+              "thresholds": "1,10",
+              "colorBackground": true,
+              "colors": ["#299c46", "#e5ac0e", "#bf1b00"]
+            }
+          ]
+        },
+        {
+          "title": "Request Rate",
+          "collapse": false,
+          "height": "250px",
+          "panels": [
+            {
+              "id": 4,
+              "type": "graph",
+              "title": "Request Rate by User",
+              "span": 6,
+              "datasource": "$datasource",
+              "targets": [
+                {
+                  "expr": "sum by (user) (rate(authorized_calls[5m]))",
+                  "legendFormat": "{{user}}"
+                }
+              ],
+              "lines": true,
+              "linewidth": 1,
+              "nullPointMode": "null as zero",
+              "yaxes": [
+                { "format": "reqps", "label": "req/s" },
+                { "format": "short" }
+              ]
+            },
+            {
+              "id": 5,
+              "type": "graph",
+              "title": "Request Rate by Model",
+              "span": 6,
+              "datasource": "$datasource",
+              "targets": [
+                {
+                  "expr": "sum by (model) (rate(authorized_calls[5m]))",
+                  "legendFormat": "{{model}}"
+                }
+              ],
+              "lines": true,
+              "linewidth": 1,
+              "nullPointMode": "null as zero",
+              "yaxes": [
+                { "format": "reqps", "label": "req/s" },
+                { "format": "short" }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Access Matrix",
+          "collapse": false,
+          "height": "200px",
+          "panels": [
+            {
+              "id": 6,
+              "type": "table",
+              "title": "Authorized Calls by User and Model",
+              "span": 12,
+              "datasource": "$datasource",
+              "targets": [
+                {
+                  "expr": "sum by (user, model) (authorized_calls)",
+                  "instant": true,
+                  "format": "table"
+                }
+              ],
+              "transform": "table",
+              "styles": [
+                { "pattern": "Time", "type": "hidden" },
+                { "pattern": "Value", "alias": "Calls", "type": "number" },
+                { "pattern": "user", "alias": "User" },
+                { "pattern": "model", "alias": "Model" }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Auth Denials",
+          "collapse": false,
+          "height": "250px",
+          "panels": [
+            {
+              "id": 7,
+              "type": "graph",
+              "title": "Denial Rate by AuthConfig",
+              "span": 12,
+              "datasource": "$datasource",
+              "targets": [
+                {
+                  "expr": "sum by (authconfig, status) (rate(auth_server_authconfig_response_status{status!=\"OK\"}[5m]))",
+                  "legendFormat": "{{authconfig}} — {{status}}"
+                }
+              ],
+              "lines": true,
+              "linewidth": 1,
+              "nullPointMode": "null as zero",
+              "yaxes": [
+                { "format": "reqps", "label": "req/s" },
+                { "format": "short" }
+              ]
+            }
+          ]
+        }
+      ]
+    }

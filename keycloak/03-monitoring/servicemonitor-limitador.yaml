@@ -1,0 +1,12 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: limitador
+  namespace: kuadrant-system
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: limitador
+  endpoints:
+  - port: http
+    path: /metrics
