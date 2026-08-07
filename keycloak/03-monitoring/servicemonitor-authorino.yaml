@@ -1,0 +1,13 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: authorino
+  namespace: kuadrant-system
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: authorino
+      control-plane: controller-manager
+  endpoints:
+  - port: http
+    path: /server-metrics

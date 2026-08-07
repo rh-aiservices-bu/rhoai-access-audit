@@ -1,0 +1,38 @@
+# Limits are intentionally high — the purpose of these policies is to put
+# Limitador in the request path so per-user metrics are produced.
+# Lower the limit values here if you want to enforce actual rate limits.
+apiVersion: kuadrant.io/v1
+kind: RateLimitPolicy
+metadata:
+  name: chat-model-ratelimit
+  namespace: llm-audit-demo
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: chat-model-kserve-route
+  limits:
+    per-user:
+      rates:
+      - limit: 100000
+        window: 1m
+      counters:
+      - expression: auth.identity.preferred_username
+---
+apiVersion: kuadrant.io/v1
+kind: RateLimitPolicy
+metadata:
+  name: code-model-ratelimit
+  namespace: llm-audit-demo
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: code-model-kserve-route
+  limits:
+    per-user:
+      rates:
+      - limit: 100000
+        window: 1m
+      counters:
+      - expression: auth.identity.preferred_username

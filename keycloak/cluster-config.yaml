@@ -1,0 +1,14 @@
+# ============================================================
+# Edit this file before running: oc apply -k keycloak/
+# This is the only file you need to change.
+# ============================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-auth-cluster-config
+  namespace: keycloak
+data:
+  # Your cluster's apps domain, e.g:
+  # apps.cluster-abc12.abc12.sandbox123.opentlc.com
+  keycloakHostname: keycloak.apps.cluster-hts52.hts52.sandbox747.opentlc.com
+  keycloakIssuerUrl: https://keycloak.apps.cluster-hts52.hts52.sandbox747.opentlc.com/realms/llm-auth

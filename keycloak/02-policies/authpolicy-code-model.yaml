@@ -1,0 +1,26 @@
+apiVersion: kuadrant.io/v1
+kind: AuthPolicy
+metadata:
+  name: code-model-keycloak-authn
+  namespace: llm-audit-demo
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: code-model-kserve-route
+  rules:
+    authentication:
+      keycloak-jwt:
+        jwt:
+          issuerUrl: KEYCLOAK_ISSUER_URL_PLACEHOLDER
+    authorization:
+      model-access:
+        patternMatching:
+          patterns:
+          - predicate: "'llm-client' in auth.identity.resource_access && 'model-code-model' in auth.identity.resource_access['llm-client'].roles"
+    response:
+      success:
+        filters:
+          identity:
+            plain:
+              expression: auth.identity

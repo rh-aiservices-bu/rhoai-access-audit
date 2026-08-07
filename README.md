@@ -195,6 +195,19 @@ scripts/            preflight, traffic driver, revoke demo, audit query, verify
 
 ---
 
+## Stretch goal — Keycloak as an external IDP
+
+The `keycloak/` directory contains an alternative path from step `02-models`
+onwards, replacing OpenShift ServiceAccount token auth with Keycloak JWT
+authentication. Users authenticate against a Keycloak realm rather than the
+OpenShift API, with per-model access controlled by Keycloak client roles.
+Monitoring uses OpenShift's user workload monitoring stack instead of a
+standalone Prometheus.
+
+See [`keycloak/README.md`](keycloak/README.md) for setup instructions.
+
+---
+
 ## Two files that look removable but are not
 
 Both exist to work around platform behaviour that fails **silently**, with every

@@ -1,0 +1,11 @@
+# !! CLUSTER-WIDE CHANGE — apply manually, see README.md !!
+# Check first: oc get configmap cluster-monitoring-config -n openshift-monitoring
+# If it already exists, skip this file.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-monitoring-config
+  namespace: openshift-monitoring
+data:
+  config.yaml: |
+    enableUserWorkload: true
